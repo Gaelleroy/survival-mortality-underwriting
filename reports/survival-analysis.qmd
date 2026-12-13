@@ -1,0 +1,258 @@
+---
+title: "From Clinical Survival to Life-Underwriting Mortality Ratings"
+subtitle: "A worked example on the Rotterdam breast cancer cohort"
+author: "Portfolio project"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: show
+    theme: cosmo
+execute:
+  warning: false
+  message: false
+---
+
+## Why this analysis
+
+A clinical survival paper usually ends at a hazard ratio: "nodal
+involvement is associated with HR 2.9 for death". A life
+reinsurer's medical director needs two further steps:
+
+1. **Extrapolate** the mortality curve beyond the study's follow-up.
+   Life policies run for decades; clinical trials run for a few years.
+2. **Translate** the extrapolated curve into the metrics an underwriting
+   manual uses: mortality ratio (MR), excess death rate per 1,000
+   person-years (EDR), and years of life lost (YLL).
+
+This document walks the full pipeline on `survival::rotterdam`, a
+public breast cancer cohort. It is a methods demonstration; the
+Rotterdam cohort is a hospital case series, not an insured-lives
+population, so the numbers here are illustrative.
+
+```{r setup}
+source("../R/01_load_data.R")
+source("../R/02_km_logrank.R")
+source("../R/03_cox_models.R")
+source("../R/04_parametric_fits.R")
+source("../R/05_insurance_metrics.R")
+
+library(ggplot2)
+library(gtsummary)
+library(knitr)
+
+dat <- load_rotterdam()
+```
+
+## The data
+
+```{r data-summary}
+dat |>
+  select(age, size, nodes_cat, grade, hormon, chemo, death, time_years) |>
+  tbl_summary(
+    by = death,
+    label = list(
+      age ~ "Age at diagnosis (years)",
+      size ~ "Tumor size",
+      nodes_cat ~ "Positive nodes",
+      grade ~ "Histological grade",
+      hormon ~ "Hormone therapy",
+      chemo ~ "Chemotherapy",
+      time_years ~ "Follow-up (years)"
+    )
+  ) |>
+  modify_header(label = "**Variable**") |>
+  add_overall()
+```
+
+## Step 1: Kaplan-Meier, the non-parametric baseline
+
+The Kaplan-Meier (KM) estimator is the simplest possible way to look
+at survival. It makes no model assumptions. It is where every mortality
+analysis starts: if the raw KM curves do not show a difference between
+groups, no model is going to rescue you.
+
+```{r km-overall}
+fit_overall <- km_overall(dat)
+ggsurvplot(
+  fit_overall,
+  data = dat,
+  conf.int = TRUE,
+  risk.table = TRUE,
+  xlab = "Years since surgery",
+  ylab = "Overall survival"
+)
+```
+
+```{r km-nodes}
+fit_nodes <- km_by_nodes(dat)
+ggsurvplot(
+  fit_nodes,
+  data = dat,
+  conf.int = TRUE,
+  risk.table = TRUE,
+  pval = TRUE,
+  xlab = "Years since surgery",
+  ylab = "Overall survival",
+  legend.title = "Positive nodes"
+)
+```
+
+The log-rank test formalises what the eye sees: whether the difference
+in survival across groups is larger than chance alone would produce.
+
+```{r logrank}
+logrank_by_nodes(dat)
+```
+
+## Step 2: Cox proportional hazards
+
+The Cox model estimates a hazard ratio for each covariate while
+adjusting for the others. It assumes the **proportional hazards (PH)
+assumption**: the hazard ratio between any two individuals is constant
+over time. That is a strong assumption and must be checked.
+
+### Univariable screen
+
+```{r cox-uni, results = "asis"}
+univ <- cox_univariable(dat)
+tbl <- lapply(names(univ), function(v) {
+  broom::tidy(univ[[v]], exponentiate = TRUE, conf.int = TRUE) |>
+    dplyr::mutate(covariate = v)
+}) |>
+  dplyr::bind_rows() |>
+  dplyr::select(covariate, term, estimate, conf.low, conf.high, p.value)
+knitr::kable(tbl, digits = 3)
+```
+
+### Multivariable model
+
+```{r cox-multi}
+m_cox <- cox_multivariable(dat)
+broom::tidy(m_cox, exponentiate = TRUE, conf.int = TRUE) |>
+  dplyr::select(term, estimate, conf.low, conf.high, p.value) |>
+  knitr::kable(digits = 3, caption = "Adjusted hazard ratios")
+```
+
+### PH diagnostics
+
+If `cox.zph` returns a small p-value for a covariate, the hazard ratio
+for that covariate is not constant over time. In insurance terms, that
+means a single debit is wrong; the debit should decrease (or increase)
+with duration from the event.
+
+```{r ph-check}
+z <- ph_diagnostics(m_cox)
+print(z)
+par(mfrow = c(2, 3))
+plot(z)
+par(mfrow = c(1, 1))
+```
+
+## Step 3: Parametric survival
+
+The Cox model does not give us the baseline hazard. Without a baseline
+hazard, we can only make statements about one group relative to
+another; we cannot predict absolute survival at year 20. For
+underwriting we need absolute survival.
+
+Enter parametric models. Three candidates:
+
+- **Weibull**: a flexible general-purpose distribution.
+- **Log-normal**: fits long-tailed distributions, often good for cancer.
+- **Gompertz**: hazard grows exponentially with time. It is the
+  distribution underlying every life mortality table past age 30,
+  which is why life actuaries default to it.
+
+```{r parametric-fit, cache = TRUE}
+fits <- fit_all_parametric(dat)
+compare_aic(fits) |> knitr::kable(digits = 1)
+```
+
+Pick the winner by AIC, with a tie-breaking preference for Gompertz
+(per the protocol).
+
+```{r pick-winner}
+best_name <- compare_aic(fits)$model[1]
+# Protocol tie-breaker: prefer Gompertz within 2 AIC.
+aic_tbl <- compare_aic(fits)
+if (abs(aic_tbl$AIC[aic_tbl$model == "gompertz"] - aic_tbl$AIC[1]) < 2) {
+  best_name <- "gompertz"
+}
+best <- fits[[best_name]]
+cat("Selected distribution:", best_name, "\n")
+```
+
+### Extrapolated survival curves by stratum
+
+This is the key picture: the fitted survival curve for each risk
+stratum, extended out to 15 years. The Cox model cannot draw this; the
+parametric model can.
+
+```{r parametric-plot}
+strata <- build_strata()
+times <- seq(0, 15, length.out = 200)
+curves <- summary(best, newdata = strata, t = times,
+                  type = "survival", tidy = TRUE)
+ggplot(curves, aes(time, est, colour = label)) +
+  geom_line(linewidth = 0.9) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 1),
+                     limits = c(0, 1)) +
+  labs(x = "Years since surgery", y = "Survival",
+       colour = "Risk stratum") +
+  theme_minimal()
+```
+
+## Step 4: Translation to underwriting metrics
+
+For each risk stratum we compute three numbers:
+
+- **Survival at 15 years** (S(15)).
+- **Mortality ratio (MR)**: cumulative hazard of stratum divided by
+  cumulative hazard of reference stratum. 100% is baseline. A rating
+  of 250% means "two and a half times the reference deaths".
+- **Excess death rate (EDR)** per 1,000 person-years: extra deaths per
+  thousand lives per year attributable to being in this stratum. This
+  is the figure actuaries attach a premium load to.
+- **Years of life lost (YLL)** at 15-year horizon: RMST(reference)
+  minus RMST(stratum). This is the direct "debit of N years" that
+  some underwriting manuals use.
+
+```{r underwriting-table}
+tbl <- underwriting_table(best, horizon = 15)
+knitr::kable(
+  tbl,
+  col.names = c("Risk stratum", "S(15 yrs) %", "MR %",
+                "EDR per 1,000 PY", "YLL (years)"),
+  caption = "Manual-ready mortality summary"
+)
+```
+
+## Limitations and next steps
+
+- **Reference choice.** We used the best-prognosis cohort stratum as
+  our 100% reference. A production manual would anchor to a
+  population life table (e.g. the Human Mortality Database for the
+  Netherlands and relevant birth cohorts). MR values would then be
+  comparable across conditions.
+- **Insured-lives adjustment.** The Rotterdam cohort is unselected
+  diagnosed women. Life insurance applicants have survived their
+  underwriting; their mortality is lower than an unselected clinical
+  cohort of the same age and diagnosis ("healthy applicant effect").
+  A shrinkage factor (typically 20-40% in year 1, tapering) would be
+  applied before rating.
+- **Competing risks.** For older ages, non-cancer deaths compete with
+  cancer deaths. A Fine-Gray or cause-specific hazard analysis would
+  be the next step.
+- **Time-varying effects.** `cox.zph` output above flags any
+  covariates whose hazard ratio is not constant over time. Where
+  violated, the stratified Cox model is the proper primary analysis
+  and a time-varying parametric model would be the next upgrade.
+
+## Reproducibility
+
+Session info for the rendered run:
+
+```{r session}
+sessionInfo()
+```

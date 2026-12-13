@@ -1,0 +1,26 @@
+# R
+.Rproj.user/
+.Rhistory
+.RData
+.Ruserdata
+*.Rproj.user
+
+# renv
+renv/library/
+renv/local/
+renv/cellar/
+renv/lock/
+renv/python/
+renv/staging/
+
+# Quarto
+/.quarto/
+*_files/
+*_cache/
+
+# Rendered outputs kept in reports/ are fine, but temp junk is not
+*.html.tmp
+
+# OS
+.DS_Store
+Thumbs.db
