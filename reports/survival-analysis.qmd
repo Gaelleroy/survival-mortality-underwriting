@@ -1,7 +1,10 @@
 ---
 title: "From Clinical Survival to Life-Underwriting Mortality Ratings"
 subtitle: "A worked example on the Rotterdam breast cancer cohort"
-author: "Portfolio project"
+author:
+  - name: Gael Leroy
+    email: djoudagael@gmail.com
+date: last-modified
 format:
   html:
     toc: true
