@@ -88,16 +88,22 @@ ggsurvplot(
 ```
 
 ```{r km-nodes}
+#| fig-width: 8
+#| fig-height: 7
 fit_nodes <- km_by_nodes(dat)
 ggsurvplot(
   fit_nodes,
   data = dat,
   conf.int = TRUE,
   risk.table = TRUE,
+  risk.table.y.text = FALSE,    # suppress long stratum labels inside the table
+  risk.table.height = 0.25,     # give the risk table more vertical room
+  tables.theme = theme_cleantable(),
   pval = TRUE,
   xlab = "Years since surgery",
   ylab = "Overall survival",
-  legend.title = "Positive nodes"
+  legend.title = "Positive nodes",
+  legend.labs = c("0", "1-3", "4+")  # short labels, not "nodes_cat=..."
 )
 ```
 
