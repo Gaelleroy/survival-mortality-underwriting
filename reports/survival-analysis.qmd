@@ -192,8 +192,7 @@ parametric model can.
 ```{r parametric-plot}
 strata <- build_strata()
 times <- seq(0, 15, length.out = 200)
-curves <- summary(best, newdata = strata, t = times,
-                  type = "survival", tidy = TRUE)
+curves <- surv_by_strata(best, strata, times)
 ggplot(curves, aes(time, est, colour = label)) +
   geom_line(linewidth = 0.9) +
   scale_y_continuous(labels = scales::percent_format(accuracy = 1),

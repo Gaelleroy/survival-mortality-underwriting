@@ -44,12 +44,23 @@ build_strata <- function() {
     )
 }
 
+# summary.flexsurvreg(..., tidy = TRUE) returns a long data frame but
+# only carries over model covariates from `newdata`. Our `label` column
+# is a descriptive identifier (not in the model), so it is dropped. We
+# re-attach it based on the known row ordering: for each newdata row,
+# all requested t values appear in sequence.
+surv_by_strata <- function(fit, strata, t) {
+  s <- summary(fit, newdata = strata, t = t, type = "survival",
+               tidy = TRUE)
+  s$label <- rep(strata$label, each = length(t))
+  tibble::as_tibble(s)
+}
+
 # RMST from a flexsurv fit, by stratum, integrating the survival
 # curve to the horizon.
 rmst_by_stratum <- function(fit, strata, horizon = 15) {
   times <- seq(0, horizon, length.out = 200)
-  surv <- summary(fit, newdata = strata, t = times, type = "survival",
-                  tidy = TRUE)
+  surv <- surv_by_strata(fit, strata, times)
   surv |>
     dplyr::group_by(.data$label) |>
     dplyr::summarise(
@@ -62,8 +73,7 @@ rmst_by_stratum <- function(fit, strata, horizon = 15) {
 # Equivalent to -log(S_stratum)/-log(S_ref) at the horizon, which is
 # the ratio of cumulative hazards.
 mortality_ratio <- function(fit, strata, horizon = 15) {
-  surv_h <- summary(fit, newdata = strata, t = horizon,
-                    type = "survival", tidy = TRUE)
+  surv_h <- surv_by_strata(fit, strata, horizon)
   ref_s <- surv_h$est[surv_h$label == "Reference (best case)"]
   ref_H <- -log(ref_s)
 
@@ -78,8 +88,7 @@ mortality_ratio <- function(fit, strata, horizon = 15) {
 # Excess death rate per 1,000 person-years, at the horizon.
 # (Deaths per 1000 PY in stratum) - (deaths per 1000 PY in reference).
 excess_death_rate <- function(fit, strata, horizon = 15) {
-  surv_h <- summary(fit, newdata = strata, t = horizon,
-                    type = "survival", tidy = TRUE)
+  surv_h <- surv_by_strata(fit, strata, horizon)
   # deaths per PY at the horizon approximated by -log(S)/horizon * 1000
   surv_h <- surv_h |>
     dplyr::mutate(deaths_per_1000 = (-log(.data$est) / horizon) * 1000)
