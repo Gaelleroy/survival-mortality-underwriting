@@ -75,6 +75,15 @@ dat |>
   add_overall()
 ```
 
+**Reading this table.** The cohort contains
+`{r} format(nrow(dat), big.mark = ",")` women, of whom
+`{r} sum(dat$death)`
+(`{r} round(100 * mean(dat$death), 1)`%) died during a median follow-up
+of `{r} round(median(dat$time_years), 1)` years. The split by vital
+status gives a first visual signal of risk factors: columns that diverge
+sharply between the "died" and "alive" groups (e.g. nodal category,
+grade) will be the strong predictors in the models below.
+
 ## Step 1: Kaplan-Meier, the non-parametric baseline
 
 The Kaplan-Meier (KM) estimator is the simplest possible way to look
@@ -93,6 +102,22 @@ ggsurvplot(
   ylab = "Overall survival"
 )
 ```
+
+```{r km-overall-numbers, echo = FALSE}
+med_overall <- summary(fit_overall)$table["median"]
+s5  <- summary(fit_overall, times = 5)$surv
+s10 <- summary(fit_overall, times = 10)$surv
+```
+
+**Reading this curve.** Median overall survival in the pooled cohort is
+roughly `{r} round(med_overall, 1)` years. At five years,
+`{r} round(100 * s5, 0)`% of patients are still alive; by ten years
+only `{r} round(100 * s10, 0)`% remain. The curve flattens noticeably
+after year 10, but this is partly a late-follow-up small-numbers
+artefact (see the risk-table numbers thinning out) and partly a
+survivorship effect of the better-prognosis strata dominating the
+late years. The next plot breaks the curve apart by nodal status to
+show what is driving it.
 
 ```{r km-nodes}
 #| fig-width: 8
@@ -114,12 +139,43 @@ ggsurvplot(
 )
 ```
 
+```{r km-nodes-numbers, echo = FALSE}
+km_tbl <- summary(fit_nodes)$table
+med_by_node <- km_tbl[, "median"]
+# Named with "nodes_cat=X"; grab by matching tail
+med0   <- med_by_node[grep("0$",   names(med_by_node))]
+med13  <- med_by_node[grep("1-3$", names(med_by_node))]
+med4p  <- med_by_node[grep("4\\+$",names(med_by_node))]
+```
+
+**Reading this plot.** Median survival drops sharply with nodal
+burden: around `{r} round(med0, 1)` years for node-negative patients,
+roughly `{r} round(med13, 1)` years for 1-3 positive nodes, and about
+`{r} round(med4p, 1)` years for 4+ nodes. The curves separate early
+(within the first two years) and stay separated, which is the visual
+signature of a true proportional-hazards effect rather than a
+time-varying one. The log-rank p-value below quantifies this
+separation.
+
 The log-rank test formalises what the eye sees: whether the difference
 in survival across groups is larger than chance alone would produce.
 
 ```{r logrank}
-logrank_by_nodes(dat)
+sd_nodes <- logrank_by_nodes(dat)
+sd_nodes
 ```
+
+```{r logrank-p, echo = FALSE}
+lr_p <- 1 - pchisq(sd_nodes$chisq, length(sd_nodes$n) - 1)
+```
+
+**Reading this test.** The log-rank chi-square is
+`{r} round(sd_nodes$chisq, 1)` on `{r} length(sd_nodes$n) - 1` degrees
+of freedom, giving p
+`{r} ifelse(lr_p < 1e-4, "< 0.0001", paste("=", signif(lr_p, 3)))`.
+The nodal strata differ in survival by far more than sampling noise
+could produce; the question for the Cox model below is whether this
+effect survives adjustment for age, size, grade, and treatment.
 
 ## Step 2: Cox proportional hazards
 
@@ -150,6 +206,36 @@ broom::tidy(m_cox, exponentiate = TRUE, conf.int = TRUE) |>
   knitr::kable(digits = 3, caption = "Adjusted hazard ratios")
 ```
 
+```{r cox-multi-numbers, echo = FALSE}
+cox_tidy <- broom::tidy(m_cox, exponentiate = TRUE, conf.int = TRUE)
+pick <- function(term) {
+  r <- cox_tidy[cox_tidy$term == term, ]
+  if (nrow(r) == 0) return(list(hr = NA, lci = NA, uci = NA))
+  list(hr = r$estimate, lci = r$conf.low, uci = r$conf.high)
+}
+age_hr    <- pick("age_c")
+grade_hr  <- pick("grade3")
+hormon_hr <- pick("hormon")
+chemo_hr  <- pick("chemo")
+size_lrg  <- pick("size>50")
+```
+
+**Reading this table.** Adjusted for all other factors, grade 3 tumors
+carry a hazard ratio of `{r} round(grade_hr$hr, 2)` versus grade 2
+(95% CI `{r} round(grade_hr$lci, 2)` to `{r} round(grade_hr$uci, 2)`),
+and tumors over 50 mm a hazard ratio of
+`{r} round(size_lrg$hr, 2)` versus the smallest size category. Each
+additional year of age at diagnosis multiplies the hazard by
+`{r} round(age_hr$hr, 3)` (so roughly
+`{r} round(100 * (age_hr$hr^10 - 1), 0)`% extra per decade). Hormone
+therapy and chemotherapy carry hazard ratios of
+`{r} round(hormon_hr$hr, 2)` and `{r} round(chemo_hr$hr, 2)`
+respectively. Treatment HRs in an observational cohort reflect
+confounding by indication (sicker patients get more treatment), not
+treatment efficacy, so they must not be read as causal. The nodes
+effect is spread across the spline terms and is best read from the
+separation of the parametric curves below.
+
 ### PH diagnostics
 
 If `cox.zph` returns a small p-value for a covariate, the hazard ratio
@@ -164,6 +250,26 @@ par(mfrow = c(2, 3))
 plot(z)
 par(mfrow = c(1, 1))
 ```
+
+```{r ph-check-summary, echo = FALSE}
+zt <- z$table
+ph_rows <- rownames(zt)[rownames(zt) != "GLOBAL"]
+viol <- ph_rows[zt[ph_rows, "p"] < 0.05]
+global_p <- zt["GLOBAL", "p"]
+```
+
+**Reading this test.** The global PH test gives p
+`{r} ifelse(global_p < 1e-4, "< 0.0001", paste("=", signif(global_p, 3)))`.
+Covariates with p < 0.05 individually (if any) are:
+**`{r} if (length(viol) == 0) "none" else paste(viol, collapse = ", ")`**.
+A violation means the hazard ratio for that covariate is not constant
+over follow-up. In an underwriting manual this translates into a
+**duration-based debit schedule**: for example, an initially large
+rating that attenuates after year five, rather than a single flat
+debit. For this project we proceed with the standard parametric
+extrapolation below and flag the appropriate stratified-Cox or
+time-varying-parametric model as the next step in the Limitations
+section.
 
 ## Step 3: Parametric survival
 
@@ -184,6 +290,22 @@ Enter parametric models. Three candidates:
 fits <- fit_all_parametric(dat)
 compare_aic(fits) |> knitr::kable(digits = 1)
 ```
+
+```{r parametric-fit-numbers, echo = FALSE}
+aic_tbl <- compare_aic(fits)
+aic_tbl <- aic_tbl[order(aic_tbl$AIC), ]
+winner_by_aic <- aic_tbl$model[1]
+delta_gompertz <- aic_tbl$AIC[aic_tbl$model == "gompertz"] - aic_tbl$AIC[1]
+```
+
+**Reading this comparison.** On AIC alone the best-fitting distribution
+is **`{r} winner_by_aic`**. Gompertz is
+`{r} round(delta_gompertz, 1)` AIC points behind the AIC leader.
+A gap of less than 2 is considered negligible evidence against a model,
+so the protocol's tie-breaking rule (prefer Gompertz when within 2 AIC)
+is worth applying because Gompertz is the standard distribution for
+life-insurance mortality tables and keeps our output comparable with
+industry conventions.
 
 Pick the winner by AIC, with a tie-breaking preference for Gompertz
 (per the protocol).
@@ -218,6 +340,23 @@ ggplot(curves, aes(time, est, colour = label)) +
   theme_minimal()
 ```
 
+```{r parametric-plot-numbers, echo = FALSE}
+s15 <- curves[round(curves$time, 2) == round(max(times), 2), ]
+s15_ref   <- s15$est[s15$label == "Reference (best case)"]
+s15_worst <- s15$est[s15$label == "Node 4+, >50mm, grade 3"]
+```
+
+**Reading this picture.** At the 15-year horizon the best-prognosis
+stratum (node 0, grade 2, tumor <= 20 mm) still has
+`{r} round(100 * s15_ref, 0)`% survival, while the worst-prognosis
+stratum (node 4+, >50 mm, grade 3) has dropped to about
+`{r} round(100 * s15_worst, 0)`%. The gap between curves widens rapidly
+in the first five years and then grows more slowly, which is a
+fingerprint of Gompertz-like hazards (constant proportional difference
+on the log scale, visible as a widening linear gap on the survival
+scale). This plot is the thing the Cox model could not give us; it is
+the basis for every number in the next section's table.
+
 ## Step 4: Translation to underwriting metrics
 
 For each risk stratum we compute three numbers:
@@ -242,6 +381,29 @@ knitr::kable(
   caption = "Manual-ready mortality summary"
 )
 ```
+
+```{r underwriting-table-numbers, echo = FALSE}
+worst <- tbl[tbl$label == "Node 4+, >50mm, grade 3", ]
+mid   <- tbl[tbl$label == "Node 1-3, grade 3", ]
+```
+
+**Reading this table (the deliverable).** The reference row is
+best-prognosis and by construction sits at MR = 100%, EDR = 0, YLL = 0.
+Every other row tells the underwriter how much extra mortality the
+listed risk factors buy. A mid-severity example: the "Node 1-3, grade
+3" stratum shows a mortality ratio of about
+**`{r} mid$MR_pct` percent**, meaning these patients die at roughly
+`{r} round(mid$MR_pct / 100, 1)`x the reference rate, carry an excess
+of **`{r} mid$EDR_per_1000` extra deaths per 1,000 person-years**,
+and **lose about `{r} mid$YLL_years` years of life** over a 15-year
+horizon relative to best-case. The worst-case stratum (Node 4+,
+>50 mm, grade 3) sits at **MR `{r} worst$MR_pct` percent**,
+**EDR `{r} worst$EDR_per_1000` per 1,000 PY**, and
+**`{r} worst$YLL_years` years of life lost**. In life-underwriting
+language these three numbers map almost directly to (a) a percentage
+rating, (b) a cost-of-insurance load, and (c) a years-of-debit on a
+manual page. The critical caveats (reference choice, insured-lives
+adjustment, PH violations) are in the Limitations section below.
 
 ## Limitations and next steps
 
