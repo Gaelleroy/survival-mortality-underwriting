@@ -4,6 +4,7 @@ subtitle: "A worked example on the Rotterdam breast cancer cohort"
 author:
   - name: Gael Leroy
     email: djoudagael@gmail.com
+    url: https://github.com/Gaelleroy
 date: last-modified
 format:
   html:
@@ -11,10 +12,16 @@ format:
     toc-depth: 3
     code-fold: show
     theme: cosmo
+    other-links:
+      - text: "Source on GitHub"
+        href: https://github.com/Gaelleroy/survival-mortality-underwriting
+        icon: github
 execute:
   warning: false
   message: false
 ---
+
+> **Source code:** [github.com/Gaelleroy/survival-mortality-underwriting](https://github.com/Gaelleroy/survival-mortality-underwriting)
 
 ## Why this analysis
 
