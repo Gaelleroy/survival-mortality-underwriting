@@ -16,6 +16,18 @@ format:
       - text: "Source on GitHub"
         href: https://github.com/Gaelleroy/survival-mortality-underwriting
         icon: github
+  pdf:
+    documentclass: article
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    geometry:
+      - margin=1in
+    fontsize: 11pt
+    include-in-header:
+      text: |
+        \usepackage{booktabs}
+        \usepackage{longtable}
 execute:
   warning: false
   message: false
@@ -40,7 +52,19 @@ public breast cancer cohort. It is a methods demonstration; the
 Rotterdam cohort is a hospital case series, not an insured-lives
 population, so the numbers here are illustrative.
 
-```{r setup}
+```{r setup, include = FALSE}
+# Activate project-specific renv silently so renv's terminal escape
+# sequences do not leak into the rendered PDF.
+project_root <- normalizePath(if (file.exists("../renv/activate.R")) ".." else ".")
+Sys.setenv(RENV_PROJECT = project_root,
+           R_LIBS_USER = file.path(project_root,
+             "renv/library/windows/R-4.6/x86_64-w64-mingw32"),
+           RENV_CONFIG_STARTUP_QUIET = "TRUE")
+options(renv.verbose = FALSE, renv.config.startup.quiet = TRUE)
+invisible(capture.output(suppressMessages(suppressWarnings(
+  source(file.path(project_root, "renv/activate.R"))
+))))
+
 source("../R/01_load_data.R")
 source("../R/02_km_logrank.R")
 source("../R/03_cox_models.R")
@@ -57,22 +81,57 @@ dat <- load_rotterdam()
 ## The data
 
 ```{r data-summary}
-dat |>
-  select(age, size, nodes_cat, grade, hormon, chemo, death, time_years) |>
-  tbl_summary(
-    by = death,
-    label = list(
-      age ~ "Age at diagnosis (years)",
-      size ~ "Tumor size",
-      nodes_cat ~ "Positive nodes",
-      grade ~ "Histological grade",
-      hormon ~ "Hormone therapy",
-      chemo ~ "Chemotherapy",
-      time_years ~ "Follow-up (years)"
+# A simple PDF-safe Table 1. Continuous variables as mean (SD),
+# categorical as n (percent), split by vital status at end of follow-up.
+make_table1 <- function(dat) {
+  stratum <- function(d, lbl) {
+    tibble::tibble(
+      Variable = c(
+        "Age (years), mean (SD)",
+        "Follow-up (years), mean (SD)",
+        "Tumor size, n (%)",
+        "  <=20 mm", "  20-50 mm", "  >50 mm",
+        "Positive nodes, n (%)",
+        "  0", "  1-3", "  4+",
+        "Grade, n (%)",
+        "  2", "  3",
+        "Hormone therapy, n (%)",
+        "Chemotherapy, n (%)"
+      ),
+      !!lbl := c(
+        sprintf("%.1f (%.1f)", mean(d$age), sd(d$age)),
+        sprintf("%.1f (%.1f)", mean(d$time_years), sd(d$time_years)),
+        "",
+        sprintf("%d (%.1f%%)", sum(d$size == "<=20"), 100 * mean(d$size == "<=20")),
+        sprintf("%d (%.1f%%)", sum(d$size == "20-50"), 100 * mean(d$size == "20-50")),
+        sprintf("%d (%.1f%%)", sum(d$size == ">50"), 100 * mean(d$size == ">50")),
+        "",
+        sprintf("%d (%.1f%%)", sum(d$nodes_cat == "0"), 100 * mean(d$nodes_cat == "0")),
+        sprintf("%d (%.1f%%)", sum(d$nodes_cat == "1-3"), 100 * mean(d$nodes_cat == "1-3")),
+        sprintf("%d (%.1f%%)", sum(d$nodes_cat == "4+"), 100 * mean(d$nodes_cat == "4+")),
+        "",
+        sprintf("%d (%.1f%%)", sum(d$grade == "2"), 100 * mean(d$grade == "2")),
+        sprintf("%d (%.1f%%)", sum(d$grade == "3"), 100 * mean(d$grade == "3")),
+        sprintf("%d (%.1f%%)", sum(d$hormon == 1), 100 * mean(d$hormon == 1)),
+        sprintf("%d (%.1f%%)", sum(d$chemo == 1), 100 * mean(d$chemo == 1))
+      )
     )
-  ) |>
-  modify_header(label = "**Variable**") |>
-  add_overall()
+  }
+  n_tot <- nrow(dat)
+  n_alive <- sum(dat$death == 0)
+  n_died <- sum(dat$death == 1)
+  tbl <- Reduce(function(a, b) merge(a, b, by = "Variable", sort = FALSE),
+    list(
+      stratum(dat, sprintf("Overall (N=%s)", format(n_tot, big.mark = ","))),
+      stratum(dat[dat$death == 0, ], sprintf("Alive (N=%s)", format(n_alive, big.mark = ","))),
+      stratum(dat[dat$death == 1, ], sprintf("Died (N=%s)", format(n_died, big.mark = ",")))
+    )
+  )
+  tbl
+}
+
+knitr::kable(make_table1(dat),
+             caption = "Table 1: Cohort characteristics by vital status")
 ```
 
 **Reading this table.** The cohort contains
