@@ -50,8 +50,10 @@ build_strata <- function() {
 # re-attach it based on the known row ordering: for each newdata row,
 # all requested t values appear in sequence.
 surv_by_strata <- function(fit, strata, t) {
+  # ci = FALSE skips the parametric bootstrap, which otherwise balloons
+  # memory at 200 timepoints x 6 strata x 1000 bootstrap samples.
   s <- summary(fit, newdata = strata, t = t, type = "survival",
-               tidy = TRUE)
+               tidy = TRUE, ci = FALSE)
   s$label <- rep(strata$label, each = length(t))
   tibble::as_tibble(s)
 }
